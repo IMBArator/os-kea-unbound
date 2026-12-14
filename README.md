@@ -111,6 +111,7 @@ it — the plugin wires up Kea's DDNS, generates a TSIG key, and seeds existing 
 |---|---|---|
 | Enable | off | Master switch. |
 | Qualifying suffix | *(firewall domain)* | The forward zone; blank uses the system domain. |
+| Register DHCPv6 leases | on | Off = only DHCPv4 leases get records (A + PTR); no AAAA or ip6.arpa PTR. Existing IPv6 records are removed on apply. |
 | Aggressive cleanup | on | Drop a host's old address when it moves to a new one. |
 | Update on renew † | on | Refresh DNS on renewals, not just first grant. |
 | TSIG authentication | on | Sign updates with an auto-generated key (unsigned/wrong-key are rejected). |

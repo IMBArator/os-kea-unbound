@@ -241,8 +241,11 @@ else:
     for net in root6.get("shared-networks") or []:
         subnets6 += list(net.get("subnet6") or [])
     check("K kea_generate_dhcpv6 rewrote kea-dhcp6.conf", os.path.getmtime(KEA6) > before_mtime)
-    k_ok = (root6.get("ddns-send-updates") is True
-            and not any(sn.get("ddns-send-updates") is False for sn in subnets6))
+    if (g.findtext("register_v6") or "1").strip() == "1":
+        k_ok = (root6.get("ddns-send-updates") is True
+                and not any(sn.get("ddns-send-updates") is False for sn in subnets6))
+    else:   # "Register DHCPv6 leases" off: the injection switches DHCPv6 DDNS off
+        k_ok = root6.get("ddns-send-updates") is False
     check("K DHCPv6 DDNS injection survives kea_generate_dhcpv6", k_ok)
     if not k_ok:   # leave the box as we found it: regenerate and re-inject everything
         subprocess.run(["pluginctl", "-c", "kea_sync"], capture_output=True)

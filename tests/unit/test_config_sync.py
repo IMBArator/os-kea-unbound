@@ -108,6 +108,56 @@ def test_collect_suffixes(tmp_path):
     assert sum(1 for x in out if x.lower() == "home.lan") == 1   # deduped case-insensitively
 
 
+def test_patch_dhcp_v6_off_switches_dhcpv6_ddns_off(tmp_path):
+    # "Register DHCPv6 leases" off: Kea DHCPv6 gets a global false, the generated
+    # per-subnet false stays, a user's explicit true (own DNS server) stays, and none
+    # of our DDNS settings are injected. DHCPv4 is patched as before.
+    from lib import scope as S
+    m = load_injector(tmp_path)
+    s = dict(SETTINGS, scope=S.Scope(register_v6=False))
+    p6 = tmp_path / "k6.json"
+    json.dump({"Dhcp6": {"subnet6": [
+        {"subnet": "fd00:1::/64", "ddns-send-updates": False},
+        {"subnet": "fd00:2::/64", "ddns-send-updates": True},
+        {"subnet": "fd00:3::/64"},                       # stripped by an earlier run
+    ]}}, open(p6, "w"))
+    assert m.patch_dhcp(str(p6), "Dhcp6", s) is True
+    c6 = json.load(open(p6))["Dhcp6"]
+    assert c6["ddns-send-updates"] is False
+    assert [sn.get("ddns-send-updates") for sn in c6["subnet6"]] == [False, True, None]
+    assert "dhcp-ddns" not in c6 and "ddns-qualifying-suffix" not in c6
+    assert m.patch_dhcp(str(p6), "Dhcp6", s) is False          # idempotent
+    p4 = tmp_path / "k4.json"
+    json.dump({"Dhcp4": {"subnet4": [{"subnet": "10.0.0.0/24", "ddns-send-updates": False}]}},
+              open(p4, "w"))
+    assert m.patch_dhcp(str(p4), "Dhcp4", s) is True
+    c4 = json.load(open(p4))["Dhcp4"]
+    assert c4["ddns-send-updates"] is True and "ddns-send-updates" not in c4["subnet4"][0]
+
+
+def test_collect_suffixes_skips_family_that_is_off(tmp_path):
+    from lib import scope as S
+    m = load_injector(tmp_path)
+    m.KEA4 = str(tmp_path / "k4.json")
+    m.KEA6 = str(tmp_path / "k6.json")
+    json.dump({"Dhcp4": {"subnet4": [
+        {"option-data": [{"name": "domain-name", "data": "iot.lan"}]}]}}, open(m.KEA4, "w"))
+    json.dump({"Dhcp6": {"subnet6": [
+        {"option-data": [{"name": "domain-name", "data": "v6.lan"}]}]}}, open(m.KEA6, "w"))
+    assert m._collect_suffixes("home.lan", S.Scope(register_v6=False)) == ["home.lan", "iot.lan"]
+
+
+def test_load_settings_reads_scope(tmp_path):
+    m = load_injector(tmp_path)
+    cfg = tmp_path / "config.xml"
+    cfg.write_text(
+        "<opnsense><OPNsense><KeaUnbound><general>"
+        "<enabled>1</enabled><register_v6>0</register_v6>"
+        "</general></KeaUnbound></OPNsense></opnsense>")
+    m.CONFIG = str(cfg)
+    assert m.load_settings()["scope"].register_v6 is False
+
+
 def test_patch_dhcp_merges_existing_ddns_block(tmp_path):
     # a user's extra dhcp-ddns keys must be preserved, only the connection params
     # we require are forced (non-destructive merge, not a clobber).

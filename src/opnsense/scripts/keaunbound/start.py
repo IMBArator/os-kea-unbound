@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stop as stopper  # noqa: E402  (sibling script)
+from lib import scope as scopemod  # noqa: E402
 
 CONFIG = "/conf/config.xml"
 DAEMON = "/usr/local/sbin/kea-unbound-ddns.py"
@@ -66,6 +67,9 @@ def build_args(gen, domain):
                  "--tsig-algorithm", _text(gen, "tsig_algorithm", "hmac-sha256")]
     else:
         args.append("--no-tsig")
+    # Registration scope (DHCPv6 on/off, selected subnets): the listener drops adds
+    # outside it, as a second line behind the injector.
+    args += scopemod.Scope.from_general(gen).listener_args()
     # qualifying suffix isn't consumed by the listener (Kea/D2 forms FQDNs); it is
     # injected into Kea's config by the kea_sync hook in Phase 4. Resolved here so
     # the default (firewall domain) is visible in logs/diagnostics.
@@ -158,9 +162,16 @@ def main():
     if not started:
         _log("ERROR: listener failed to start (no bound listener after retry)")
         return 1
+    here = os.path.dirname(os.path.abspath(__file__))
+    # After a settings change (Save + Apply restarts us), drop records the
+    # registration scope now excludes. Follows the settings only, so it needs no Kea
+    # lease source. Best-effort, like the seed below.
+    clean = os.path.join(here, "clean.py")
+    if not scopemod.Scope.from_general(gen).is_default and os.path.exists(clean):
+        subprocess.run(["/usr/local/bin/python3", clean, "--scope-only"], check=False)
     # Seed existing leases/reservations so DNS is populated immediately rather than
     # waiting for the next DDNS event. Best-effort; never blocks the listener start.
-    sync = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lease-sync.py")
+    sync = os.path.join(here, "lease-sync.py")
     if os.path.exists(sync):
         subprocess.run(["/usr/local/bin/python3", sync], check=False)
     return 0

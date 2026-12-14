@@ -38,6 +38,7 @@ import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import scope as scopemod  # noqa: E402
 from lib import suffix as suffixmod  # noqa: E402
 
 CONFIG = "/conf/config.xml"
@@ -95,6 +96,7 @@ def load_settings():
         "tsig_name": (_text(gen, "tsig_key_name", "keaunbound") or "keaunbound"),
         "tsig_secret": tsig_secret,
         "tsig_algo": KEA_ALGO.get(_text(gen, "tsig_algorithm", "hmac-sha256"), "HMAC-SHA256"),
+        "scope": scopemod.Scope.from_general(gen),
     }
 
 
@@ -156,12 +158,28 @@ def _d2_listen(path):
     return ip, port
 
 
+def _save_if_changed(path, cfg, node, before):
+    if json.dumps(node, sort_keys=True) == before:
+        return False
+    _write_atomic(path, json.dumps(cfg, indent=2))
+    return True
+
+
 def patch_dhcp(path, root_key, s):
     cfg = _load_json(path)
     if not isinstance(cfg, dict) or not isinstance(cfg.get(root_key), dict):
         return False
     node = cfg[root_key]
     before = json.dumps(node, sort_keys=True)
+    scope = s.get("scope") or scopemod.Scope()
+    if not scope.wants_family("4" if root_key == "Dhcp4" else "6"):
+        # Registration of this family is off ("Register DHCPv6 leases" unticked).
+        # Kea must send no DNS updates for it: a global false is inherited by every
+        # subnet that carries no value of its own (OPNsense's per-subnet false stays
+        # as generated), while a subnet the user pointed at their own DNS server in
+        # OPNsense keeps its explicit true. Nothing else is injected.
+        node["ddns-send-updates"] = False
+        return _save_if_changed(path, cfg, node, before)
     node["ddns-send-updates"] = True
     if s["suffix"]:
         node["ddns-qualifying-suffix"] = s["suffix"]
@@ -209,10 +227,7 @@ def patch_dhcp(path, root_key, s):
                 sn["ddns-qualifying-suffix"] = suffixmod.clean(sfx)
             else:
                 sn.pop("ddns-qualifying-suffix", None)
-    if json.dumps(node, sort_keys=True) == before:
-        return False
-    _write_atomic(path, json.dumps(cfg, indent=2))
-    return True
+    return _save_if_changed(path, cfg, node, before)
 
 
 def patch_d2(path, s):
@@ -271,10 +286,12 @@ def patch_d2(path, s):
     return True
 
 
-def _collect_suffixes(global_suffix):
+def _collect_suffixes(global_suffix, scope=None):
     """Every distinct qualifying suffix to register a D2 forward zone for: the
-    global one plus each subnet's domain-name across both families (issue #17).
+    global one plus each subnet's domain-name across both families (issue #17),
+    leaving out families outside the registration scope.
     Order: global first, then first-seen per-subnet; de-duped case-insensitively."""
+    scope = scope or scopemod.Scope()
     out, seen = [], set()
 
     def add(sfx):
@@ -284,7 +301,10 @@ def _collect_suffixes(global_suffix):
             out.append(suffixmod.clean(sfx))
 
     add(global_suffix)
-    for path, key, subnet_key in ((KEA4, "Dhcp4", "subnet4"), (KEA6, "Dhcp6", "subnet6")):
+    for fam, path, key, subnet_key in (("4", KEA4, "Dhcp4", "subnet4"),
+                                       ("6", KEA6, "Dhcp6", "subnet6")):
+        if not scope.wants_family(fam):
+            continue
         root = (_load_json(path) or {}).get(key) or {}
         for sn in suffixmod.iter_subnets(root, subnet_key):
             add(suffixmod.subnet_suffix(sn, global_suffix))
@@ -296,8 +316,9 @@ def main():
     if s is None:
         print("keaunbound: disabled/unreadable — no DDNS injection")
         return 0
+    s.setdefault("scope", scopemod.Scope())
     s["d2_ip"], s["d2_port"] = _d2_listen(D2)
-    s["suffixes"] = _collect_suffixes(s["suffix"])
+    s["suffixes"] = _collect_suffixes(s["suffix"], s["scope"])
     changed = []
     if patch_dhcp(KEA4, "Dhcp4", s):
         changed.append("dhcp4")
@@ -308,7 +329,8 @@ def main():
     msg = "DDNS injection -> " + (", ".join(changed) if changed else "(no change)")
     print("keaunbound: " + msg)
     if changed:
-        log("%s (listener 127.0.0.1:%d, tsig=%s)" % (msg, s["port"], "on" if s["tsig"] else "off"))
+        log("%s (listener 127.0.0.1:%d, tsig=%s, scope: %s)"
+            % (msg, s["port"], "on" if s["tsig"] else "off", s["scope"].describe()))
     return 0
 
 

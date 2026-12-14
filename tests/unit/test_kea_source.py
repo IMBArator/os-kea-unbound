@@ -84,6 +84,27 @@ def test_desired_records_per_subnet_suffix(monkeypatch):
     assert any("c.global.lan. 3600 IN A 10.2.0.5" in ln for ln in lines)  # unknown sid -> global
 
 
+def test_desired_records_v6_off(monkeypatch):
+    # "Register DHCPv6 leases" off: no AAAA and no ip6.arpa PTR are seeded; DHCPv4
+    # is unaffected. Without a scope (or the default one) both families are seeded.
+    from lib import scope as S
+    monkeypatch.setattr(kea_source, "_reserved_for_family", lambda f: (set(), True))
+    monkeypatch.setattr(kea_source, "leases",
+                        lambda f: [("v4host", "10.0.0.5", 1)] if f == "4" else [("v6host", "2001:db8::5", 1)])
+    off = kea_source.desired_records("home.lan", S.Scope(register_v6=False))
+    assert {r.rtype for r in off} == {"A", "PTR"}
+    assert not any(r.name.endswith(".ip6.arpa.") for r in off)
+    for scope in (None, S.Scope()):
+        assert "AAAA" in {r.rtype for r in kea_source.desired_records("home.lan", scope)}
+
+
+def test_load_settings_scope_defaults(tmp_path):
+    cfg = tmp_path / "config.xml"
+    cfg.write_text("<opnsense><OPNsense><KeaUnbound><general><enabled>1</enabled>"
+                   "</general></KeaUnbound></OPNsense></opnsense>")
+    assert kea_source.load_settings(str(cfg))["scope"].is_default
+
+
 def test_leases_csv_skips_ia_pd(tmp_path):
     # the v6 memfile holds IA_NA (0) + IA_PD (2); only IA_NA are host addresses.
     future = int(time.time()) + 99999

@@ -18,7 +18,7 @@ def load_daemon():
     return m
 
 
-def make_listener(tmp_path, aggressive=False, host_entries="", kea_confs=()):
+def make_listener(tmp_path, aggressive=False, host_entries="", kea_confs=(), no_v6=False):
     he = tmp_path / "host_entries.conf"
     he.write_text(host_entries)
     args = types.SimpleNamespace(
@@ -29,6 +29,7 @@ def make_listener(tmp_path, aggressive=False, host_entries="", kea_confs=()):
         bind="127.0.0.1",
         no_tsig=True, tsig_secret="", tsig_name="keaunbound", tsig_algorithm="hmac-sha256",
         aggressive_cleanup=aggressive,
+        no_v6=no_v6,
     )
     lis = load_daemon().Listener(args)
     lis.zone.runner = lambda a, input=None: (0, "")   # never call real unbound-control
@@ -88,6 +89,24 @@ def test_delete_removes_dynamic(tmp_path):
     lis._add("dyn.lan.", 3600, "A", "10.0.0.9")
     lis._delete("dyn.lan.", "A", "10.0.0.9")
     assert "10.0.0.9" not in filetext(args)
+
+
+def test_no_v6_drops_v6_adds_only(tmp_path):
+    # "Register DHCPv6 leases" off: AAAA and ip6.arpa PTR adds are dropped before
+    # aggressive cleanup runs; DHCPv4 adds and every delete still work.
+    from lib import records as R
+    lis, args = make_listener(tmp_path, aggressive=True, no_v6=True)
+    lis.zone.add(R.Record("h.lan.", 3600, "AAAA", "2001:db8::1"))   # from before the change
+    lis._add("h.lan.", 3600, "A", "10.0.0.9")
+    lis._add(R.ptr_name("10.0.0.9"), 3600, "PTR", "h.lan.")
+    lis._add("h.lan.", 3600, "AAAA", "2001:db8::9")
+    lis._add(R.ptr_name("2001:db8::9"), 3600, "PTR", "h.lan.")
+    text = filetext(args)
+    assert "h.lan. 3600 IN A 10.0.0.9" in text and "9.0.0.10.in-addr.arpa" in text
+    assert "2001:db8::9" not in text and R.ptr_name("2001:db8::9") not in text
+    assert "2001:db8::1" in text            # no aggressive cleanup for a dropped add
+    lis._delete("h.lan.", "AAAA", "2001:db8::1")
+    assert "2001:db8::1" not in filetext(args)
 
 
 def _tsig_args(tmp_path, no_tsig, secret, bind="127.0.0.1"):

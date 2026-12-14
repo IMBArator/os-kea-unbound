@@ -34,7 +34,7 @@ def main():
     if settings is None:
         print(json.dumps({"enabled": False}))
         return 0
-    desired = kea_source.desired_records(settings["suffix"])
+    desired = kea_source.desired_records(settings["suffix"], settings.get("scope"))
     desired_keys = {r.key() for r in desired}
     actual = _actual()
     actual_keys = {r.key() for r in actual}

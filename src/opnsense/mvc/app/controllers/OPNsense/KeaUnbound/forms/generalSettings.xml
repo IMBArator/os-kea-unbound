@@ -12,6 +12,12 @@
         <help>Domain appended to bare hostnames to form FQDNs. Leave blank to use the firewall's domain.</help>
     </field>
     <field>
+        <id>general.general.register_v6</id>
+        <label>Register DHCPv6 leases</label>
+        <type>checkbox</type>
+        <help>Register DHCPv6 leases (AAAA and ip6.arpa PTR records). Untick to register DHCPv4 leases only; existing IPv6 records are removed when you apply.</help>
+    </field>
+    <field>
         <id>general.general.aggressive_cleanup</id>
         <label>Aggressive cleanup</label>
         <type>checkbox</type>

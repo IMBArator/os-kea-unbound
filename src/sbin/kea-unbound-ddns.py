@@ -35,6 +35,7 @@ for _cand in (_SCRIPTS,
         break
 
 from lib import records as R          # noqa: E402
+from lib import scope as scopemod      # noqa: E402
 from lib import tsig                   # noqa: E402 (module import is dnspython-free)
 from lib.unbound_io import UnboundZone  # noqa: E402
 
@@ -81,6 +82,10 @@ class Listener:
     def __init__(self, args):
         self.args = args
         self.guard = StaticGuardCache(args.host_entries, args.kea_conf)
+        # Registration scope (lib/scope.py). Kea already sends no updates outside it
+        # (the injector switches them off); this is defence in depth for an update
+        # that arrives anyway, e.g. from a subnet with its own DNS server in OPNsense.
+        self.scope = scopemod.Scope(register_v6=not getattr(args, "no_v6", False))
         self.zone = UnboundZone(
             include_file=args.include_file,
             unbound_conf=args.unbound_conf,
@@ -124,7 +129,25 @@ class Listener:
         self._running = True
 
     # ---- record operations -----------------------------------------------
+    def _in_scope(self, name, rtype, rdata):
+        """Is an A/AAAA/PTR add inside the registration scope? Only adds are checked:
+        a delete only ever removes our own records, and lets Kea clean up a name
+        registered before the scope changed."""
+        if self.scope.is_default:
+            return True
+        if rtype == "PTR":
+            family = "6" if R.fqdn(name).endswith(".ip6.arpa.") else "4"
+            ip = R.ip_from_ptr(name)
+        else:
+            family = "6" if rtype == "AAAA" else "4"
+            ip = rdata
+        return self.scope.wants_ip(family, ip)
+
     def _add(self, name, ttl, rtype, rdata):
+        if rtype in ("A", "AAAA", "PTR") and not self._in_scope(name, rtype, rdata):
+            # Checked before anything else, so aggressive cleanup never runs for it.
+            log.info("Skipped %s add for %s (outside the registration scope)", rtype, name)
+            return
         guard = self.guard.get()
         if rtype == "PTR":
             # Reservations + Host Overrides are OPNsense's (forward + reverse).
@@ -359,6 +382,8 @@ def parse_args(argv):
     p.add_argument("--tsig-algorithm", default="hmac-sha256")
     p.add_argument("--no-tsig", action="store_true")
     p.add_argument("--aggressive-cleanup", action="store_true")
+    p.add_argument("--no-v6", action="store_true",
+                   help="do not register DHCPv6 leases (AAAA and ip6.arpa PTR adds are dropped)")
     p.add_argument("--log-file", default="/var/log/keaunbound/keaunbound.log")
     p.add_argument("--foreground", action="store_true")
     return p.parse_args(argv)

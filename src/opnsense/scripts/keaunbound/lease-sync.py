@@ -55,7 +55,7 @@ def main():
                        logger=lambda level, msg: None,
                        static_provider=lambda name: guard.static_records(name))
     count = 0
-    for rec in kea_source.desired_records(settings["suffix"]):
+    for rec in kea_source.desired_records(settings["suffix"], settings.get("scope")):
         if rec.rtype == "PTR":
             if guard.blocks_ptr(rec.name, rec.rdata):
                 continue

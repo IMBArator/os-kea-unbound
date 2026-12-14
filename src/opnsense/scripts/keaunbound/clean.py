@@ -7,10 +7,17 @@ longer knows about (expired/released leases the listener missed, e.g. while it
 was down). The listener handles deletes in real time; this is the on-demand
 backstop. Run by configd action `keaunbound clean`.
 
-Safety: aborts if Kea is unreachable, so a transient failure can never be read as
-"nothing is desired" and wipe every record.
+First, it removes records outside the registration scope (lib/scope.py): DHCPv6
+records when DHCPv6 registration is off, and records whose address lies in a Kea
+subnet that is not selected. That pass follows the settings, not the lease list, so
+it needs no Kea lease source. `--scope-only` runs just that pass (start.py, after a
+settings change).
+
+Safety: the stale pass aborts if Kea is unreachable, so a transient failure can
+never be read as "nothing is desired" and wipe every record.
 """
 
+import argparse
 import os
 import sys
 import time
@@ -20,6 +27,7 @@ sys.path.insert(0, _SCRIPTS)
 
 from lib import records as R          # noqa: E402
 from lib import kea_source            # noqa: E402
+from lib import scope as scopemod     # noqa: E402
 from lib.unbound_io import UnboundZone  # noqa: E402
 
 INCLUDE_FILE = "/usr/local/etc/unbound.opnsense.d/keaunbound.conf"
@@ -79,10 +87,71 @@ def is_stale_record(rec, live_by_fam, live_ptr, prunable, owned):
     return False
 
 
-def main():
+def is_outside_scope(rec, scope, index, owned):
+    """A dynamic record lies outside the registration scope: its family is off, or
+    its address is in a known Kea subnet that is not selected (lib/scope.py). Never
+    true for an OPNsense-owned record."""
+    if owned(rec):
+        return False
+    fam = family_of(rec)
+    if not fam:
+        return False
+    ip = R.ip_from_ptr(rec.name) if rec.rtype == "PTR" else rec.rdata
+    return scope.outside_scope(fam, ip, index)
+
+
+def owned_by(guard):
+    """Predicate: is a record OPNsense's (manual Host Override or Kea reservation)?
+    Those are static, not ours; removing one local_data_remove's the whole name and
+    evicts OPNsense's record from Unbound's runtime (this broke hostname firewall
+    aliases once). We only ever prune our own dynamic records."""
+    def owned(r):
+        if r.rtype == "PTR":
+            return guard.is_static_ptr(r.name) or guard.is_reserved_ptr(r.name)
+        return guard.is_static_forward(r.name, r.rtype) or guard.is_reserved_addr(r.rdata)
+    return owned
+
+
+def prune_outside_scope(scope):
+    """Remove every record outside the registration scope; returns how many. No
+    anomaly guard: the decision follows the settings, not a lease list that could be
+    partial, and the records come back from the lease import if the scope widens."""
+    if scope.is_default or not os.path.exists(INCLUDE_FILE):
+        return 0
+    index = (scopemod.SubnetIndex.load([kea_source.KEA4, kea_source.KEA6])
+             if scope.filtered else None)
+    guard = R.StaticGuard(HOST_ENTRIES, [kea_source.KEA4, kea_source.KEA6])
+    owned = owned_by(guard)
+    zone = UnboundZone(include_file=INCLUDE_FILE, unbound_conf=UNBOUND_CONF,
+                       logger=lambda level, msg: None,
+                       static_provider=lambda name: guard.static_records(name))
+    removed, _ = zone.prune(lambda r: is_outside_scope(r, scope, index, owned))
+    if removed:
+        log("removed %d record(s) outside the registration scope (%s)"
+            % (len(removed), scope.describe()))
+    return len(removed)
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description="prune stale kea-unbound records")
+    p.add_argument("--scope-only", action="store_true",
+                   help="only remove records outside the registration scope")
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args([] if argv is None else argv)
     settings = kea_source.load_settings()
     if settings is None:
         print("keaunbound: disabled — no clean")
+        return 0
+    scope = settings.get("scope") or scopemod.Scope()
+    n_scope = prune_outside_scope(scope)
+    if n_scope:
+        print("keaunbound: clean removed %d record(s) outside the registration scope" % n_scope)
+    if args.scope_only:
+        if not n_scope:
+            print("keaunbound: clean — no records outside the registration scope")
         return 0
     # ONE lease query per family yields both the current dynamic-lease IPs and the
     # per-family "authoritative" flag — no double-fetch / TOCTOU between the desired
@@ -97,16 +166,9 @@ def main():
         print("keaunbound: clean — nothing to do (no include file)")
         return 0
 
-    # Never prune a name OPNsense owns (manual Host Override or Kea reservation).
-    # Those are static, not ours; removing one local_data_remove's the whole name
-    # and evicts OPNsense's record from Unbound's runtime (this broke hostname
-    # firewall aliases once). We only ever prune our own dynamic records.
+    # Never prune a name OPNsense owns (see owned_by).
     guard = R.StaticGuard(HOST_ENTRIES, [kea_source.KEA4, kea_source.KEA6])
-
-    def owned(r):
-        if r.rtype == "PTR":
-            return guard.is_static_ptr(r.name) or guard.is_reserved_ptr(r.name)
-        return guard.is_static_forward(r.name, r.rtype) or guard.is_reserved_addr(r.rdata)
+    owned = owned_by(guard)
 
     # PTR names for every live IP, so reverse records are matched by address too.
     live_ptr = set()
@@ -152,4 +214,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

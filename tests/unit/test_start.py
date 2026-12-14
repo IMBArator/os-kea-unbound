@@ -31,6 +31,15 @@ def test_secret_not_in_argv_but_in_env():
     assert m.tsig_secret_env(gen).get("KEAUNBOUND_TSIG_SECRET") == "S3cRET/base64=="
 
 
+def test_scope_reaches_listener_args():
+    m = load_start()
+    on = ET.fromstring("<general><enabled>1</enabled><tsig_enabled>0</tsig_enabled></general>")
+    assert "--no-v6" not in m.build_args(on, "lan")          # missing field = DHCPv6 on
+    off = ET.fromstring("<general><enabled>1</enabled><tsig_enabled>0</tsig_enabled>"
+                        "<register_v6>0</register_v6></general>")
+    assert "--no-v6" in m.build_args(off, "lan")
+
+
 def test_no_tsig_no_secret_env():
     m = load_start()
     gen = ET.fromstring("<general><enabled>1</enabled><tsig_enabled>0</tsig_enabled></general>")
