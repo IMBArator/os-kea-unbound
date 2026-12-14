@@ -34,7 +34,9 @@ standalone shim (see `PLAN.md` for the harness). Coverage:
 
 `tests/integration/` — run against a real OPNsense box with Kea + Unbound. End-to-end
 scenarios (A1–A19, plus daemon-respawn, Unbound-restart, Kea-regeneration and
-registration-scope checks):
+registration-scope checks). `scope_live.py` (L) needs a registration scope configured
+first; the other files need the default scope, because their test addresses lie in no
+Kea subnet and a subnet selection would drop them:
 
 | Test | Scenario |
 |---|---|
@@ -54,7 +56,7 @@ registration-scope checks):
 | **H** | the listener is respawned by its supervisor (new live PID) if it dies |
 | **J** | records persist across an Unbound restart |
 | **K** | the DHCPv6 DDNS injection survives `pluginctl -c kea_generate_dhcpv6`, the regeneration Kea runs on every IPv6 renewal of the WAN (skipped when Kea DHCPv6 is off or configured manually) |
-| **L** | registration scope: with DHCPv6 registration off an AAAA add is dropped; with subnets selected an add for an unselected subnet's address is dropped (configure the scope first; skipped otherwise) |
+| **L** | `scope_live.py`, registration scope: with DHCPv6 registration off an AAAA add is dropped while an A add still applies; with subnets selected an add for an unselected subnet's address is dropped and one for a selected subnet applies |
 
 ## Production test pass
 
