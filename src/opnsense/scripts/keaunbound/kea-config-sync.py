@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 James (JameZUK)
 """
-Phase 4 injector — runs as a `kea_sync` hook.
+Phase 4 injector — runs as a `kea_sync` and a `kea_generate_dhcpv6` hook.
 
 `pluginctl -c kea_sync` runs every plugin's kea_sync function in .inc filename
 order. Kea's own `kea_configure_do` (kea.inc, sorts first) regenerates the daemon
@@ -10,6 +10,12 @@ configs from the model; this script (keaunbound.inc, sorts after) then injects t
 DDNS settings that OPNsense's GUI cannot express globally — so Kea uses its native
 DDNS pointed at our loopback listener, with no per-subnet config and no patching of
 Kea's PHP/templates.
+
+`pluginctl -c kea_generate_dhcpv6` works the same way for kea-dhcp6.conf alone. Kea's
+kea_prefix_renew.py fires it on every IPv6 renewal of the WAN and then reloads Kea
+DHCPv6, so the injection must land on that file too, or DHCPv6 DDNS stops after
+every prefix change. The other files are unchanged then, and the patch functions
+leave a file alone when nothing differs.
 
 Safety (Phase 4.5):
   * Atomic: every file is written via os.replace (never a partial file).

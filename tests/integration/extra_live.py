@@ -221,6 +221,32 @@ time.sleep(0.4)
 check("A19 correct-algorithm UPDATE still applied", present("10.10.10.78"))
 uc("local_data_remove", "algook.internal.")
 
+# --- K DHCPv6 injection survives kea_generate_dhcpv6. On every IPv6 renewal of the
+#     WAN, Kea's kea_prefix_renew.py rewrites kea-dhcp6.conf through
+#     `pluginctl -c kea_generate_dhcpv6` and then reloads Kea DHCPv6. Our hook on that
+#     event must re-inject, or the reload loads OPNsense's per-subnet
+#     "ddns-send-updates": false and DHCPv6 DDNS stops. Kea is not reloaded here. ---
+import json  # noqa: E402
+KEA6 = "/usr/local/etc/kea/kea-dhcp6.conf"
+k6 = ET.parse("/conf/config.xml").getroot().find("./OPNsense/Kea/dhcp6/general")
+if (k6 is None or (k6.findtext("enabled") or "").strip() != "1"
+        or (k6.findtext("manual_config") or "").strip() == "1"):
+    print("SKIP K (Kea DHCPv6 disabled or manually configured)")
+else:
+    before_mtime = os.path.getmtime(KEA6)
+    time.sleep(1.1)   # mtime resolution: make a rewrite visible
+    subprocess.run(["pluginctl", "-c", "kea_generate_dhcpv6"], capture_output=True)
+    root6 = json.load(open(KEA6))["Dhcp6"]
+    subnets6 = list(root6.get("subnet6") or [])
+    for net in root6.get("shared-networks") or []:
+        subnets6 += list(net.get("subnet6") or [])
+    check("K kea_generate_dhcpv6 rewrote kea-dhcp6.conf", os.path.getmtime(KEA6) > before_mtime)
+    k_ok = (root6.get("ddns-send-updates") is True
+            and not any(sn.get("ddns-send-updates") is False for sn in subnets6))
+    check("K DHCPv6 DDNS injection survives kea_generate_dhcpv6", k_ok)
+    if not k_ok:   # leave the box as we found it: regenerate and re-inject everything
+        subprocess.run(["pluginctl", "-c", "kea_sync"], capture_output=True)
+
 # --- H daemon(8) respawn after a crash ---
 oldpid = int(open(PIDF).read().strip())
 os.kill(oldpid, 9)
