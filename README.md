@@ -165,7 +165,8 @@ new subnet: select it again.
 ## Status & Records
 
 **Status** shows listener health, the registered record count, TSIG state, the
-effective qualifying suffix, a **Sync now** button, a **Remove stale records** button,
+effective qualifying suffix, what gets registered (with a warning when a selected subnet
+no longer exists), a **Sync now** button, a **Remove stale records** button,
 and a live activity log.
 
 **Remove stale records** prunes any records Unbound still holds that Kea no longer knows

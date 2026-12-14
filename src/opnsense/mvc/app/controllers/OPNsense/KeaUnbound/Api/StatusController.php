@@ -15,7 +15,7 @@ use OPNsense\Kea\KeaDdns;
 
 /**
  * Read-only status for the Status page: listener health, record count, TSIG
- * state, whether we manage Kea's DDNS, and recent log lines.
+ * state, the registration scope, whether we manage Kea's DDNS, and recent log lines.
  */
 class StatusController extends ApiControllerBase
 {
@@ -62,8 +62,27 @@ class StatusController extends ApiControllerBase
             }
         }
 
+        // registration scope: DHCPv6 on/off and the selected Kea subnets, labelled
+        // as in the settings form. A selected UUID that is no longer among the
+        // field's options belongs to a deleted (or recreated) Kea subnet: nothing
+        // registers for it, so count it for a warning.
+        $subnetField = $general->general->register_subnets;
+        $subnetOptions = $subnetField->getNodeData();
+        $subnets = [];
+        $subnetsMissing = 0;
+        foreach ($subnetField->getValues() as $uuid) {
+            if (isset($subnetOptions[$uuid])) {
+                $subnets[] = preg_replace('/\s+/', ' ', trim((string)$subnetOptions[$uuid]['value']));
+            } else {
+                $subnetsMissing++;
+            }
+        }
+
         return [
             'enabled' => (string)$general->general->enabled,
+            'register_v6' => (string)$general->general->register_v6 === '1',
+            'register_subnets' => $subnets,
+            'register_subnets_missing' => $subnetsMissing,
             'listener_running' => $running,
             'listener_port' => (string)$general->general->listener_port,
             'records' => $records,
