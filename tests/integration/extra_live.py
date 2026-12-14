@@ -250,6 +250,35 @@ else:
     if not k_ok:   # leave the box as we found it: regenerate and re-inject everything
         subprocess.run(["pluginctl", "-c", "kea_sync"], capture_output=True)
 
+# --- L registration scope: with "Register DHCPv6 leases" off, a signed AAAA add is
+#     dropped; with "Register subnets" set, an A add for an address in an unselected
+#     Kea subnet is dropped. Configure the scope in the GUI first; skipped otherwise. ---
+selected = {u.strip().lower() for u in (g.findtext("register_subnets") or "").split(",") if u.strip()}
+v6_off = (g.findtext("register_v6") or "1").strip() != "1"
+if not v6_off and not selected:
+    print("SKIP L (default registration scope)")
+if v6_off:
+    send("internal.", lambda u: u.add("scope-v6.internal.", 1800, "AAAA", "2001:db8::77"))
+    time.sleep(0.4)
+    check("L DHCPv6 off: AAAA add dropped", not present("2001:db8::77"))
+    uc("local_data_remove", "scope-v6.internal.")
+if selected:
+    root4 = json.load(open("/usr/local/etc/kea/kea-dhcp4.conf"))["Dhcp4"]
+    subnets4 = list(root4.get("subnet4") or [])
+    for net in root4.get("shared-networks") or []:
+        subnets4 += list(net.get("subnet4") or [])
+    other = next((sn for sn in subnets4
+                  if ((sn.get("user-context") or {}).get("opnsense") or {}).get("uuid", "").lower()
+                  not in selected), None)
+    if other is None:
+        print("SKIP L subnet part (every DHCPv4 subnet is selected)")
+    else:
+        ip = str(ipaddress.ip_network(other["subnet"], strict=False).network_address + 200)
+        send("internal.", lambda u, a=ip: u.add("scope-guest.internal.", 1800, "A", a))
+        time.sleep(0.4)
+        check("L unselected subnet: A add for %s dropped" % ip, not in_file("scope-guest"))
+        uc("local_data_remove", "scope-guest.internal.")
+
 # --- H daemon(8) respawn after a crash ---
 oldpid = int(open(PIDF).read().strip())
 os.kill(oldpid, 9)

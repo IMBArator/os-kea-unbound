@@ -57,6 +57,30 @@
                 <Required>Y</Required>
                 <description>Register DHCPv6 leases (AAAA and ip6.arpa PTR records). Off = register DHCPv4 leases only.</description>
             </register_v6>
+            <!-- Kea subnets whose leases are registered, by OPNsense UUID (the generated
+                 Kea config carries it in user-context.opnsense.uuid). Empty = every
+                 subnet. "%interface" in the labels resolves to the interface's name,
+                 which identifies dynamic-prefix DHCPv6 subnets (they have no fixed
+                 subnet in the model). -->
+            <register_subnets type="ModelRelationField">
+                <Model>
+                    <dhcp4>
+                        <source>OPNsense.Kea.KeaDhcpv4</source>
+                        <items>subnets.subnet4</items>
+                        <display>subnet,description</display>
+                        <display_format>DHCPv4: %s %s</display_format>
+                    </dhcp4>
+                    <dhcp6>
+                        <source>OPNsense.Kea.KeaDhcpv6</source>
+                        <items>subnets.subnet6</items>
+                        <display>subnet,interface,description</display>
+                        <display_format>DHCPv6: %s %s %s</display_format>
+                    </dhcp6>
+                </Model>
+                <Multiple>Y</Multiple>
+                <Required>N</Required>
+                <description>Kea subnets whose leases are registered. Empty = every subnet.</description>
+            </register_subnets>
             <!-- internal bookkeeping (not shown in the form): set when THIS plugin
                  enabled Kea's DDNS daemon, so we revert it on disable/uninstall only
                  if it was off before we touched it. -->

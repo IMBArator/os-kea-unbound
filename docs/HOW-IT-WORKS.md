@@ -41,6 +41,11 @@ and reverse (PTR) — and is careful never to touch anything OPNsense already ma
   both guard these: a DDNS update for a reserved address is skipped, and stale-record
   pruning will never remove a static or reserved record. This division of labour is
   what keeps internal DNS resolving even while dynamic records churn.
+- **Leases outside the registration scope** → not registered. By default every subnet
+  and both families are in scope; **Register DHCPv6 leases** and **Register subnets**
+  narrow it. The scope is enforced at every step: Kea is told to send no DNS updates
+  for excluded subnets, the seed skips their leases, the listener drops any update for
+  them that arrives anyway, and the cleanup pass removes their old records.
 
 ## Why it replaces the old (v3.x) plugin
 

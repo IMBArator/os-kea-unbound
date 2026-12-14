@@ -17,6 +17,8 @@ On the firewall itself there's no `pytest`, so the same tests are driven by a sm
 standalone shim (see `PLAN.md` for the harness). Coverage:
 
 - **`test_records.py`** — record logic and the static/reserved guards.
+- **`test_scope.py`** — the registration scope: settings, the Kea subnet index, and the
+  rules for adding and removing records.
 - **`test_kea_source.py`** — dynamic-lease derivation and single-fetch clean inputs.
 - **`test_config_sync.py`** — Kea config injection, including the `dhcp-ddns` block.
 - **`test_unbound_io.py`** — Unbound I/O batching, pruning, and co-located static
@@ -31,7 +33,8 @@ standalone shim (see `PLAN.md` for the harness). Coverage:
 ## Live integration suite
 
 `tests/integration/` — run against a real OPNsense box with Kea + Unbound. End-to-end
-scenarios (A1–A19, plus daemon-respawn, Unbound-restart and Kea-regeneration checks):
+scenarios (A1–A19, plus daemon-respawn, Unbound-restart, Kea-regeneration and
+registration-scope checks):
 
 | Test | Scenario |
 |---|---|
@@ -51,6 +54,7 @@ scenarios (A1–A19, plus daemon-respawn, Unbound-restart and Kea-regeneration c
 | **H** | the listener is respawned by its supervisor (new live PID) if it dies |
 | **J** | records persist across an Unbound restart |
 | **K** | the DHCPv6 DDNS injection survives `pluginctl -c kea_generate_dhcpv6`, the regeneration Kea runs on every IPv6 renewal of the WAN (skipped when Kea DHCPv6 is off or configured manually) |
+| **L** | registration scope: with DHCPv6 registration off an AAAA add is dropped; with subnets selected an add for an unselected subnet's address is dropped (configure the scope first; skipped otherwise) |
 
 ## Production test pass
 

@@ -209,13 +209,19 @@ def patch_dhcp(path, root_key, s):
     # OPNsense emits a per-subnet "ddns-send-updates": false (no per-subnet DDNS
     # server is set), which would OVERRIDE our global true via Kea's subnet>global
     # inheritance. Strip ONLY that false default (never an explicit user true) so
-    # those subnets inherit the global value.
+    # those subnets inherit the global value. A subnet not selected under "Register
+    # subnets" gets false instead: set, not only kept, so a file an earlier run
+    # patched is corrected too. An explicit true is the user's own DNS server for
+    # that subnet and stays either way.
     subnet_key = "subnet4" if root_key == "Dhcp4" else "subnet6"
     global_suffix = s.get("suffix") or ""
     for container in [node] + list(node.get("shared-networks", []) or []):
         for sn in (container.get(subnet_key, []) or []):
-            if sn.get("ddns-send-updates") is False:
-                sn.pop("ddns-send-updates", None)
+            if scope.wants_uuid(scopemod.subnet_uuid(sn)):
+                if sn.get("ddns-send-updates") is False:
+                    sn.pop("ddns-send-updates", None)
+            elif sn.get("ddns-send-updates") is not True:
+                sn["ddns-send-updates"] = False
             # Per-subnet qualifying suffix (issue #17): give the subnet its own
             # ddns-qualifying-suffix (from its domain-name option) when it differs
             # from the global; Kea honours subnet scope over the root value. When it
@@ -289,7 +295,7 @@ def patch_d2(path, s):
 def _collect_suffixes(global_suffix, scope=None):
     """Every distinct qualifying suffix to register a D2 forward zone for: the
     global one plus each subnet's domain-name across both families (issue #17),
-    leaving out families outside the registration scope.
+    leaving out families and subnets outside the registration scope.
     Order: global first, then first-seen per-subnet; de-duped case-insensitively."""
     scope = scope or scopemod.Scope()
     out, seen = [], set()
@@ -307,7 +313,8 @@ def _collect_suffixes(global_suffix, scope=None):
             continue
         root = (_load_json(path) or {}).get(key) or {}
         for sn in suffixmod.iter_subnets(root, subnet_key):
-            add(suffixmod.subnet_suffix(sn, global_suffix))
+            if scope.wants_uuid(scopemod.subnet_uuid(sn)):
+                add(suffixmod.subnet_suffix(sn, global_suffix))
     return out
 
 

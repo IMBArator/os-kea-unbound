@@ -38,6 +38,10 @@ def test_scope_reaches_listener_args():
     off = ET.fromstring("<general><enabled>1</enabled><tsig_enabled>0</tsig_enabled>"
                         "<register_v6>0</register_v6></general>")
     assert "--no-v6" in m.build_args(off, "lan")
+    picked = ET.fromstring("<general><enabled>1</enabled><tsig_enabled>0</tsig_enabled>"
+                           "<register_subnets>uuid-b,uuid-a</register_subnets></general>")
+    args = m.build_args(picked, "lan")
+    assert args[-4:] == ["--register-subnet", "uuid-a", "--register-subnet", "uuid-b"]
 
 
 def test_no_tsig_no_secret_env():

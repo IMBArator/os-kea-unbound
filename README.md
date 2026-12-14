@@ -32,6 +32,9 @@ for as long as the lease is valid.
   resolve by name too, tick **Services → Unbound DNS → General → Register DHCP Static
   Mappings**: OPNsense then registers every Kea reservation that has a hostname, forward
   and reverse.
+- **Registers only what you choose** — every subnet by default, or only the networks
+  you pick (keep guests out of your zone), with or without DHCPv6 (see *[Register only
+  some networks](#register-only-some-networks)*).
 - **Survives restarts** — records persist across Unbound restarts and reboots, no
   repopulation wait.
 - **Secure by default** — TSIG-authenticated; the listener rejects unsigned,
@@ -112,6 +115,7 @@ it — the plugin wires up Kea's DDNS, generates a TSIG key, and seeds existing 
 | Enable | off | Master switch. |
 | Qualifying suffix | *(firewall domain)* | The forward zone; blank uses the system domain. |
 | Register DHCPv6 leases | on | Off = only DHCPv4 leases get records (A + PTR); no AAAA or ip6.arpa PTR. Existing IPv6 records are removed on apply. |
+| Register subnets | *(all)* | Kea subnets whose leases are registered; see *[Register only some networks](#register-only-some-networks)*. |
 | Aggressive cleanup | on | Drop a host's old address when it moves to a new one. |
 | Update on renew † | on | Refresh DNS on renewals, not just first grant. |
 | TSIG authentication | on | Sign updates with an auto-generated key (unsigned/wrong-key are rejected). |
@@ -139,6 +143,24 @@ and reverse. Subnets you don't touch keep using the global suffix, so this is fu
 opt-in. Behind the scenes the plugin gives each subnet its own Kea
 `ddns-qualifying-suffix` and registers a DDNS forward zone per distinct domain, so every
 suffix is routed to the listener correctly.
+
+### Register only some networks
+
+By default leases from every Kea subnet are registered. That includes a guest network,
+so any guest device can put a name into your zone: a phone that calls itself `printer`
+becomes `printer.<your domain>`, next to your real devices. To register only the
+networks you trust, pick them under **Register subnets**, e.g. your LAN:
+
+- The list shows every Kea subnet. A network's DHCPv4 and DHCPv6 subnets are separate
+  entries; select both to register both. A DHCPv6 subnet with a dynamic prefix is listed
+  by its interface, and stays selected when your ISP hands out a new prefix.
+- Leave the list empty to register every subnet (the default).
+- Untick **Register DHCPv6 leases** to register DHCPv4 leases only, whichever subnets are
+  selected.
+
+On **Apply**, records from subnets you deselected are removed, and leases of newly
+selected subnets are registered. If you delete a Kea subnet and create it again, it is a
+new subnet: select it again.
 
 ## Status & Records
 

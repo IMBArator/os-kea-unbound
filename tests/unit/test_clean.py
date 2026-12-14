@@ -136,6 +136,34 @@ def test_clean_scope_only_needs_no_lease_source(tmp_path, monkeypatch):
     assert "AAAA" not in inc.read_text() and "10.0.0.5" in inc.read_text()
 
 
+def test_clean_removes_records_of_unselected_subnets(tmp_path, monkeypatch):
+    # "Register subnets" = LAN only: records whose address lies in the GUEST subnet
+    # go (forward and reverse); LAN records and addresses outside every known subnet
+    # (e.g. an old delegated prefix, left to the stale pass) stay.
+    import json
+    from lib import scope as S
+    m = load_clean()
+    k4, k6 = tmp_path / "kea-dhcp4.conf", tmp_path / "kea-dhcp6.conf"
+    k4.write_text(json.dumps({"Dhcp4": {"subnet4": [
+        {"id": 1, "subnet": "192.168.0.0/24", "user-context": {"opnsense": {"uuid": "lan4"}}},
+        {"id": 2, "subnet": "10.0.58.0/24", "user-context": {"opnsense": {"uuid": "guest4"}}}]}}))
+    k6.write_text(json.dumps({"Dhcp6": {"subnet6": []}}))
+    monkeypatch.setattr(m.kea_source, "KEA4", str(k4))
+    monkeypatch.setattr(m.kea_source, "KEA6", str(k6))
+    inc = _clean_env(tmp_path, monkeypatch, m,
+                     'local-data: "laptop.lan. 3600 IN A 192.168.0.10"\n'
+                     'local-data: "%s 3600 IN PTR laptop.lan."\n' % R.ptr_name("192.168.0.10")
+                     + 'local-data: "printer.lan. 3600 IN A 10.0.58.9"\n'
+                     'local-data: "%s 3600 IN PTR printer.lan."\n' % R.ptr_name("10.0.58.9")
+                     + 'local-data: "old.lan. 3600 IN A 172.16.0.1"\n',
+                     scope=S.Scope(subnets=["lan4"]))
+    assert m.main(["--scope-only"]) == 0
+    text = inc.read_text()
+    assert "192.168.0.10" in text and R.ptr_name("192.168.0.10") in text
+    assert "printer" not in text and "10.0.58.9" not in text
+    assert "172.16.0.1" in text
+
+
 def test_clean_default_scope_removes_nothing_extra(tmp_path, monkeypatch):
     m = load_clean()
     inc = _clean_env(tmp_path, monkeypatch, m, V6_INCLUDE)

@@ -51,6 +51,17 @@ def _is_loopback(addr):
         return False
 
 
+def _mtime_signature(paths):
+    """(path, mtime or None) per file: changes whenever one of them is rewritten."""
+    sig = []
+    for p in paths:
+        try:
+            sig.append((p, os.path.getmtime(p)))
+        except OSError:
+            sig.append((p, None))
+    return tuple(sig)
+
+
 class StaticGuardCache:
     """Reload the guard (host_entries.conf static records + Kea reservations) only
     when one of the source files changes."""
@@ -62,13 +73,7 @@ class StaticGuardCache:
         self._guard = R.StaticGuard(path, self.kea_paths)
 
     def _signature(self):
-        sig = []
-        for p in (self.path,) + self.kea_paths:
-            try:
-                sig.append((p, os.path.getmtime(p)))
-            except OSError:
-                sig.append((p, None))
-        return tuple(sig)
+        return _mtime_signature((self.path,) + self.kea_paths)
 
     def get(self):
         sig = self._signature()
@@ -78,6 +83,29 @@ class StaticGuardCache:
         return self._guard
 
 
+class SubnetIndexCache:
+    """Kea subnets (network, id, OPNsense UUID) for the subnet selection, reloaded
+    when a Kea config changes, e.g. after a new delegated prefix. While a config
+    can't be read (mid-rewrite) the last good index stays in use, and the load is
+    retried on the next update."""
+
+    def __init__(self, kea_paths=()):
+        self.kea_paths = tuple(kea_paths)
+        self._sig = None
+        self._index = None
+
+    def get(self):
+        sig = _mtime_signature(self.kea_paths)
+        if sig != self._sig:
+            index = scopemod.SubnetIndex.load(self.kea_paths)
+            complete = all(index.readable.values())
+            if complete or self._index is None:
+                self._index = index
+            if complete:
+                self._sig = sig
+        return self._index
+
+
 class Listener:
     def __init__(self, args):
         self.args = args
@@ -85,7 +113,9 @@ class Listener:
         # Registration scope (lib/scope.py). Kea already sends no updates outside it
         # (the injector switches them off); this is defence in depth for an update
         # that arrives anyway, e.g. from a subnet with its own DNS server in OPNsense.
-        self.scope = scopemod.Scope(register_v6=not getattr(args, "no_v6", False))
+        self.scope = scopemod.Scope(register_v6=not getattr(args, "no_v6", False),
+                                    subnets=getattr(args, "register_subnet", None))
+        self.subnets = SubnetIndexCache(args.kea_conf)
         self.zone = UnboundZone(
             include_file=args.include_file,
             unbound_conf=args.unbound_conf,
@@ -141,7 +171,8 @@ class Listener:
         else:
             family = "6" if rtype == "AAAA" else "4"
             ip = rdata
-        return self.scope.wants_ip(family, ip)
+        index = self.subnets.get() if self.scope.filtered else None
+        return self.scope.wants_ip(family, ip, index)
 
     def _add(self, name, ttl, rtype, rdata):
         if rtype in ("A", "AAAA", "PTR") and not self._in_scope(name, rtype, rdata):
@@ -384,6 +415,9 @@ def parse_args(argv):
     p.add_argument("--aggressive-cleanup", action="store_true")
     p.add_argument("--no-v6", action="store_true",
                    help="do not register DHCPv6 leases (AAAA and ip6.arpa PTR adds are dropped)")
+    p.add_argument("--register-subnet", action="append", default=[], metavar="UUID",
+                   help="register only adds whose address lies in this Kea subnet "
+                        "(OPNsense UUID; repeatable; none = every subnet)")
     p.add_argument("--log-file", default="/var/log/keaunbound/keaunbound.log")
     p.add_argument("--foreground", action="store_true")
     return p.parse_args(argv)

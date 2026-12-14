@@ -233,6 +233,9 @@ def desired_records(suffix, scope=None):
     unreadable (e.g. mid-regeneration) we skip that whole family rather than risk
     classifying a reserved host as dynamic."""
     recs = []
+    # Subnet selection: map each lease's Kea subnet id to its OPNsense subnet.
+    index = (scopemod.SubnetIndex.load([KEA4, KEA6])
+             if scope is not None and scope.filtered else None)
     for fam in ("4", "6"):
         if scope is not None and not scope.wants_family(fam):
             continue  # registration of this family is off
@@ -244,6 +247,8 @@ def desired_records(suffix, scope=None):
         # writes. Unknown/absent subnet-id falls back to the global suffix.
         smap = _suffix_map(fam, suffix)
         for host, ip, sid in leases(fam):
+            if index is not None and not scope.wants_lease(fam, sid, index):
+                continue  # subnet not selected (or unknown) under "Register subnets"
             n = R._norm_ip(ip)
             if n is None or n in resv:
                 continue  # reservation -> OPNsense's, not ours

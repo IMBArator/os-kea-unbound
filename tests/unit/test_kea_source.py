@@ -98,6 +98,28 @@ def test_desired_records_v6_off(monkeypatch):
         assert "AAAA" in {r.rtype for r in kea_source.desired_records("home.lan", scope)}
 
 
+def test_desired_records_subnet_selection(tmp_path, monkeypatch):
+    # "Register subnets": leases are kept by their Kea subnet id, mapped to the
+    # OPNsense UUID through the generated config; an unknown id is not registered.
+    from lib import scope as S
+    k4, k6 = tmp_path / "k4.json", tmp_path / "k6.json"
+    k4.write_text(json.dumps({"Dhcp4": {"subnet4": [
+        {"id": 1, "subnet": "10.0.0.0/24", "user-context": {"opnsense": {"uuid": "lan4"}}},
+        {"id": 2, "subnet": "10.0.58.0/24", "user-context": {"opnsense": {"uuid": "guest4"}}}]}}))
+    k6.write_text(json.dumps({"Dhcp6": {"subnet6": [
+        {"id": 1, "subnet": "2001:db8:1::/64", "user-context": {"opnsense": {"uuid": "lan6"}}}]}}))
+    monkeypatch.setattr(kea_source, "KEA4", str(k4))
+    monkeypatch.setattr(kea_source, "KEA6", str(k6))
+    monkeypatch.setattr(kea_source, "_reserved_for_family", lambda f: (set(), True))
+    monkeypatch.setattr(kea_source, "leases", lambda f: (
+        [("laptop", "10.0.0.5", 1), ("printer", "10.0.58.9", 2), ("odd", "10.9.9.9", 7)]
+        if f == "4" else [("laptop", "2001:db8:1::5", 1)]))
+    names = {r.name for r in kea_source.desired_records("home.lan", S.Scope(subnets=["lan4"]))}
+    assert names == {"laptop.home.lan.", "5.0.0.10.in-addr.arpa."}   # lan6 not selected
+    both = kea_source.desired_records("home.lan", S.Scope(subnets=["lan4", "lan6"]))
+    assert {r.rdata for r in both if r.rtype in ("A", "AAAA")} == {"10.0.0.5", "2001:db8:1::5"}
+
+
 def test_load_settings_scope_defaults(tmp_path):
     cfg = tmp_path / "config.xml"
     cfg.write_text("<opnsense><OPNsense><KeaUnbound><general><enabled>1</enabled>"

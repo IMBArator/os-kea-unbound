@@ -18,7 +18,8 @@ def load_daemon():
     return m
 
 
-def make_listener(tmp_path, aggressive=False, host_entries="", kea_confs=(), no_v6=False):
+def make_listener(tmp_path, aggressive=False, host_entries="", kea_confs=(), no_v6=False,
+                  subnets=()):
     he = tmp_path / "host_entries.conf"
     he.write_text(host_entries)
     args = types.SimpleNamespace(
@@ -30,6 +31,7 @@ def make_listener(tmp_path, aggressive=False, host_entries="", kea_confs=(), no_
         no_tsig=True, tsig_secret="", tsig_name="keaunbound", tsig_algorithm="hmac-sha256",
         aggressive_cleanup=aggressive,
         no_v6=no_v6,
+        register_subnet=list(subnets),
     )
     lis = load_daemon().Listener(args)
     lis.zone.runner = lambda a, input=None: (0, "")   # never call real unbound-control
@@ -107,6 +109,47 @@ def test_no_v6_drops_v6_adds_only(tmp_path):
     assert "2001:db8::1" in text            # no aggressive cleanup for a dropped add
     lis._delete("h.lan.", "AAAA", "2001:db8::1")
     assert "2001:db8::1" not in filetext(args)
+
+
+def _kea_confs(tmp_path, v6_prefix="2001:db8:100:201::/64"):
+    ctx = lambda u: {"opnsense": {"uuid": u}}   # noqa: E731
+    k4, k6 = tmp_path / "kea-dhcp4.conf", tmp_path / "kea-dhcp6.conf"
+    k4.write_text(json.dumps({"Dhcp4": {"subnet4": [
+        {"id": 1, "subnet": "192.168.0.0/24", "user-context": ctx("lan4")},
+        {"id": 2, "subnet": "10.0.58.0/24", "user-context": ctx("guest4")}]}}))
+    k6.write_text(json.dumps({"Dhcp6": {"subnet6": [
+        {"id": 1, "subnet": v6_prefix, "user-context": ctx("lan6")}]}}))
+    return [str(k4), str(k6)]
+
+
+def test_subnet_selection_drops_adds_outside_selected_subnets(tmp_path):
+    from lib import records as R
+    confs = _kea_confs(tmp_path)
+    lis, args = make_listener(tmp_path, kea_confs=confs, subnets=["lan4", "lan6"])
+    lis._add("laptop.lan.", 3600, "A", "192.168.0.10")
+    lis._add(R.ptr_name("192.168.0.10"), 3600, "PTR", "laptop.lan.")
+    lis._add("laptop.lan.", 3600, "AAAA", "2001:db8:100:201::10")
+    lis._add("printer.lan.", 3600, "A", "10.0.58.9")                 # guest
+    lis._add(R.ptr_name("10.0.58.9"), 3600, "PTR", "printer.lan.")
+    lis._add("stray.lan.", 3600, "A", "172.16.0.1")                  # no known subnet
+    text = filetext(args)
+    assert "192.168.0.10" in text and "2001:db8:100:201::10" in text
+    assert R.ptr_name("192.168.0.10") in text
+    assert "printer" not in text and "10.0.58.9" not in text and "172.16.0.1" not in text
+
+
+def test_subnet_index_follows_a_new_prefix(tmp_path):
+    # After a prefix change OPNsense rewrites kea-dhcp6.conf; the listener reloads
+    # it, so the LAN subnet (same UUID) matches the new prefix.
+    import os
+    confs = _kea_confs(tmp_path)
+    lis, args = make_listener(tmp_path, kea_confs=confs, subnets=["lan6"])
+    lis._add("h.lan.", 3600, "AAAA", "2001:db8:100:301::10")
+    assert "2001:db8:100:301::10" not in filetext(args)               # not the LAN prefix yet
+    _kea_confs(tmp_path, v6_prefix="2001:db8:100:301::/64")
+    os.utime(confs[1], (1, 1))                                       # mtime certainly differs
+    lis._add("h.lan.", 3600, "AAAA", "2001:db8:100:301::10")
+    assert "2001:db8:100:301::10" in filetext(args)
 
 
 def _tsig_args(tmp_path, no_tsig, secret, bind="127.0.0.1"):
