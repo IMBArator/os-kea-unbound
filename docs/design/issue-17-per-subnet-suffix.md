@@ -53,18 +53,19 @@ They surface in the generated Kea config and in `config.xml` under
 
 Per subnet, choose the suffix in this order (first non-empty wins):
 
-1. the subnet's `domain-name` option, else
-2. the current **global** suffix (plugin setting → firewall domain).
+1. the subnet's own `ddns-qualifying-suffix` in the generated config (added later,
+   see open question 1), else
+2. the subnet's `domain-name` option, else
+3. the current **global** suffix (plugin setting → firewall domain).
 
 The `domain-name` option is the clean choice because it is already present in the
 **generated** Kea config (a single source both code paths read) and is exactly what
 defines a VLAN's domain for its clients. Untouched subnets keep today's behaviour.
 
-The native per-subnet **DDNS "Qualifying suffix"** (`ddns_qualifying_suffix`) is a
-deliberate **future enhancement** (see open questions): honouring it would require
-correlating `config.xml` subnets to generated subnet-ids by CIDR, since core does
-not emit that field into the generated DHCP config. It is rarely set by users of
-this plugin (they bypass native DDNS), so v1 uses `domain-name` only.
+The native per-subnet **DDNS "Qualifying suffix"** (`ddns_qualifying_suffix`) was
+left out of v1 on the assumption that core does not emit it into the generated DHCP
+config. It does whenever Kea DDNS is enabled, so it now takes first place (open
+question 1).
 
 ## Changes
 
@@ -74,7 +75,8 @@ A dependency-free module both code paths import, so the resolution rule lives in
 place. Reads the **generated** Kea config (single source of truth, already
 post-`option_data_autocollect`):
 
-- `subnet_suffix(subnet, global_suffix)` — domain-name option, else global fallback.
+- `subnet_suffix(subnet, global_suffix)` — the subnet's own `ddns-qualifying-suffix`,
+  else domain-name option, else global fallback.
 - `iter_subnets(root, subnet_key)` — subnets incl. `shared-networks` (mirrors
   `reservations()`).
 - `suffix_by_subnet_id(root, subnet_key, global_suffix)` — `{subnet_id: suffix}`;
@@ -175,10 +177,13 @@ domains" toggle could be added later if an opt-out is wanted.
 ## Open questions
 
 1. Should we also honour the native per-subnet DDNS **"Qualifying suffix"**
-   (`ddns_qualifying_suffix`)? Doing so means reading `config.xml` and joining its
-   subnets to generated subnet-ids by CIDR. (Proposed: add later if requested; if
-   both it and `domain-name` are set, `ddns_qualifying_suffix` would win as the more
-   DDNS-specific intent.)
+   (`ddns_qualifying_suffix`)? **Resolved:** OPNsense 26.7 does write it into the
+   generated config (`ddns-qualifying-suffix` on the subnet) whenever Kea DDNS is
+   enabled, which this plugin always does, so no `config.xml` join is needed. v1
+   overwrote or removed it, taking it for one of its own; it now wins over
+   `domain-name`, as proposed. A forward zone with a DNS server set in the same
+   subnet's DDNS settings becomes a D2 domain to that server; `patch_d2` leaves such a
+   domain alone even when its name equals one of the plugin's zones.
 2. Should a per-subnet domain also drive the **reverse** zone delegation, or is the
    shared `in-addr.arpa.`/`ip6.arpa.` catch-all (matched by address) sufficient?
    (Proposed: catch-all is sufficient; PTRs don't depend on the forward suffix.)

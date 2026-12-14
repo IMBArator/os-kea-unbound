@@ -23,6 +23,12 @@ def test_subnet_suffix_precedence():
     assert S.subnet_suffix(own, "home.lan") == "iot.lan"          # option wins
     assert S.subnet_suffix({}, "home.lan") == "home.lan"          # fallback to global
     assert S.subnet_suffix({}, "") == ""                          # neither
+    # the subnet's own ddns-qualifying-suffix (OPNsense writes it from the subnet's
+    # DDNS settings) beats the domain-name option
+    both = dict(own, **{"ddns-qualifying-suffix": "ddns.iot.lan."})
+    assert S.subnet_suffix(both, "home.lan") == "ddns.iot.lan"
+    assert S.subnet_suffix({"ddns-qualifying-suffix": " "}, "home.lan") == "home.lan"
+    assert S.subnet_suffix({"ddns-qualifying-suffix": None}, "home.lan") == "home.lan"
 
 
 def test_iter_subnets_includes_shared_networks():
@@ -37,7 +43,8 @@ def test_suffix_by_subnet_id():
         {"id": 1, "option-data": [{"name": "domain-name", "data": "iot.lan"}]},
         {"id": 2},                                   # no domain -> global
         {"option-data": [{"name": "domain-name", "data": "x"}]},  # no id -> skipped
+        {"id": 3, "ddns-qualifying-suffix": "cams.lan"},          # own DDNS suffix
     ], "shared-networks": [{"subnet4": [
         {"id": 5, "option-data": [{"name": "domain-name", "data": "guest.lan"}]}]}]}
     m = S.suffix_by_subnet_id(root, "subnet4", "home.lan")
-    assert m == {1: "iot.lan", 2: "home.lan", 5: "guest.lan"}
+    assert m == {1: "iot.lan", 2: "home.lan", 3: "cams.lan", 5: "guest.lan"}

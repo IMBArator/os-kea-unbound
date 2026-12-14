@@ -193,11 +193,11 @@ def patch_dhcp(path, root_key, s):
             if sn.get("ddns-send-updates") is False:
                 sn.pop("ddns-send-updates", None)
             # Per-subnet qualifying suffix (issue #17): give the subnet its own
-            # ddns-qualifying-suffix (from its domain-name option) when it differs
-            # from the global; Kea honours subnet scope over the root value. When it
-            # matches the global, drop the key so the subnet just inherits (and so a
-            # later domain change can't leave a stale override — core never writes
-            # this key into the generated config, so any present is ours to manage).
+            # ddns-qualifying-suffix when it differs from the global; Kea honours
+            # subnet scope over the root value. lib/suffix.py resolves it: a suffix
+            # OPNsense already wrote (the subnet's DDNS "Qualifying suffix" field) is
+            # kept, else the domain-name option is used. When it matches the global,
+            # drop the key so the subnet just inherits (same effective suffix).
             sfx = suffixmod.subnet_suffix(sn, global_suffix)
             if suffixmod.norm(sfx) and suffixmod.norm(sfx) != suffixmod.norm(global_suffix):
                 sn["ddns-qualifying-suffix"] = suffixmod.clean(sfx)
@@ -237,12 +237,32 @@ def patch_d2(path, s):
         z = suffixmod.norm(sfx) + "." if suffixmod.norm(sfx) else ""
         if z and z not in suffix_zones:
             suffix_zones.append(z)
-    our_fwd_names = {CATCHALL_FWD} | set(suffix_zones)
+    #
+    # A forward domain is ours when it points only at our listener (an earlier run
+    # wrote it; replaced below, or dropped when its suffix is gone). Any other domain
+    # is the user's: OPNsense writes one for each subnet whose DDNS settings name a
+    # forward zone and DNS server. A user's domain keeps its name even when it equals
+    # one of our zones (e.g. the subnet's qualifying suffix): we add no zone of ours
+    # under that name, so its updates still reach the user's server instead of being
+    # taken over by our listener.
+    def fwd_key(name):
+        return name if name == CATCHALL_FWD else suffixmod.norm(name)
+
+    def is_ours(d):
+        servers = d.get("dns-servers") or []
+        return bool(servers) and all(srv.get("ip-address") == our_server["ip-address"]
+                                     and srv.get("port") == our_server["port"]
+                                     for srv in servers)
+
     fwd = (d2.get("forward-ddns") or {}).get("ddns-domains") or []
-    user_fwd = [d for d in fwd if d.get("name") not in our_fwd_names]
+    user_fwd = [d for d in fwd if not is_ours(d)]
     if user_fwd:
         log("preserving %d user forward DDNS domain(s)" % len(user_fwd))
-    our_fwd = [catchall(z) for z in suffix_zones] + [catchall(CATCHALL_FWD)]
+    user_keys = {fwd_key(d.get("name") or "") for d in user_fwd}
+    kept = [z for z in suffix_zones if fwd_key(z) in user_keys]
+    if kept:
+        log("forward zone(s) %s stay with the DNS server set in OPNsense" % ", ".join(kept))
+    our_fwd = [catchall(z) for z in suffix_zones + [CATCHALL_FWD] if fwd_key(z) not in user_keys]
     d2["forward-ddns"] = {"ddns-domains": user_fwd + our_fwd}
 
     # Reverse: keep user domains, (re)add our in-addr.arpa./ip6.arpa. catch-alls.

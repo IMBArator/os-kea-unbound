@@ -139,6 +139,11 @@ opt-in. Behind the scenes the plugin gives each subnet its own Kea
 `ddns-qualifying-suffix` and registers a DDNS forward zone per distinct domain, so every
 suffix is routed to the listener correctly.
 
+The same subnet editor has DDNS fields of its own. A **DNS qualifying suffix** set there
+wins over **Domain name**: the subnet's leases register under that suffix. If you also
+set a **DNS forward zone** and **DNS server address** there, updates for that zone go to
+your DNS server, as OPNsense configures them; the plugin doesn't take that zone over.
+
 ## Status & Records
 
 **Status** shows listener health, the registered record count, TSIG state, the
