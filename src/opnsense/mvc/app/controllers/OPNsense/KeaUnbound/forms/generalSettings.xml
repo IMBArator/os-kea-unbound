@@ -12,6 +12,18 @@
         <help>Domain appended to bare hostnames to form FQDNs. Leave blank to use the firewall's domain.</help>
     </field>
     <field>
+        <id>general.general.register_v6</id>
+        <label>Register DHCPv6 leases</label>
+        <type>checkbox</type>
+        <help>Register DHCPv6 leases (AAAA and ip6.arpa PTR records). Untick to register DHCPv4 leases only; existing IPv6 records are removed when you apply.</help>
+    </field>
+    <field>
+        <id>general.general.register_subnets</id>
+        <label>Register subnets</label>
+        <type>select_multiple</type>
+        <help>Register leases only from these Kea subnets, for example your LAN but not a guest network, so a guest can't put a name such as "printer" into your domain. Leave empty to register every subnet. A network's DHCPv4 and DHCPv6 subnets are separate entries; select both to register both. Records of subnets you deselect are removed when you apply.</help>
+    </field>
+    <field>
         <id>general.general.aggressive_cleanup</id>
         <label>Aggressive cleanup</label>
         <type>checkbox</type>

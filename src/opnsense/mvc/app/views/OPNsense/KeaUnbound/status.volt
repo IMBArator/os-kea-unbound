@@ -7,6 +7,15 @@
         return v ? '<span class="text-success"><i class="fa fa-check"></i> yes</span>'
                  : '<span class="text-danger"><i class="fa fa-times"></i> no</span>';
     }
+    // The API HTML-escapes its string output (& < > " ' arrive as entities), which
+    // would otherwise show literally. Reverse htmlspecialchars explicitly — &amp;
+    // LAST so "&amp;gt;" can't double-decode — and render the result via .text()
+    // (textContent), which is XSS-safe regardless.
+    function apiText(s) {
+        return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+                        .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")
+                        .replace(/&amp;/g, "&");
+    }
     function refreshStatus() {
         ajaxGet("/api/keaunbound/status/get", {}, function (data, status) {
             if (!data || data.status === 'failed') { return; }
@@ -22,6 +31,14 @@
                     "{{ lang._('firewall domain') }}" + ')</small>';
             }
             $("#st_suffix").html(suffix);
+            var subnets = (data.register_subnets || []).map(apiText);
+            var scope = (data.register_v6 ? "DHCPv4 + DHCPv6" : "{{ lang._('DHCPv4 only') }}") + "; " +
+                (subnets.length ? subnets.join(", ") : "{{ lang._('all subnets') }}");
+            var scopeCell = $("#st_scope").text(scope);
+            if (data.register_subnets_missing > 0) {
+                scopeCell.append($('<div class="text-warning">').text(data.register_subnets_missing + " " +
+                    "{{ lang._('selected subnet(s) no longer exist in Kea; nothing is registered for them. Check Register subnets in the settings.') }}"));
+            }
             var owned = data.kea_ddns_managed === "1" ? " (managed by this plugin)" : " (pre-existing)";
             $("#st_kea_ddns").html(fmtBool(data.kea_ddns_enabled === "1") +
                 ' <small class="text-muted">' + owned + '</small>');
@@ -42,15 +59,9 @@
             // keep the view pinned to the bottom (live tail) only if the user is
             // already there — don't yank them down while reading older lines.
             var atBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40;
-            // The API HTML-escapes its string output (& < > " ' arrive as entities),
-            // which would otherwise show literally (e.g. "injection -&gt;"). Reverse
-            // htmlspecialchars explicitly — &amp; LAST so "&amp;gt;" can't double-decode
-            // — then render via .text() (textContent), which is XSS-safe regardless.
+            // decoded with apiText (e.g. "injection -&gt;"), rendered via .text()
             var raw = lines.length ? lines.join("\n") : "(no activity logged yet)";
-            var decoded = raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-                             .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")
-                             .replace(/&amp;/g, "&");
-            $(el).text(decoded);
+            $(el).text(apiText(raw));
             if (atBottom) { el.scrollTop = el.scrollHeight; }
             $("#st_log_info").text(lines.length + " line" + (lines.length === 1 ? "" : "s") +
                 " shown" + (data.more ? " — more available" : ""));
@@ -94,6 +105,7 @@
             <tr><td>{{ lang._('Registered DNS records') }}</td><td id="st_records">-</td></tr>
             <tr><td>{{ lang._('TSIG') }}</td><td id="st_tsig">-</td></tr>
             <tr><td>{{ lang._('Qualifying suffix') }}</td><td id="st_suffix">-</td></tr>
+            <tr><td>{{ lang._('Registers') }}</td><td id="st_scope">-</td></tr>
             <tr><td>{{ lang._('Kea DDNS daemon') }}</td><td id="st_kea_ddns">-</td></tr>
         </tbody>
     </table>

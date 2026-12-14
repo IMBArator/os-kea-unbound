@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 from . import records as R
 from . import kea_ctrl
+from . import scope as scopemod
 from . import suffix as suffixmod
 
 CONFIG = "/conf/config.xml"
@@ -31,7 +32,7 @@ def _text(node, path, default=""):
 
 
 def load_settings(config_path=CONFIG):
-    """{'suffix': ...} when the plugin is enabled, else None."""
+    """{'suffix': ..., 'scope': Scope} when the plugin is enabled, else None."""
     try:
         root = ET.parse(config_path).getroot()
     except Exception:
@@ -39,7 +40,8 @@ def load_settings(config_path=CONFIG):
     gen = root.find("./OPNsense/KeaUnbound/general")
     if gen is None or _text(gen, "enabled") != "1":
         return None
-    return {"suffix": _text(gen, "qualifying_suffix") or _text(root.find("./system"), "domain", "")}
+    return {"suffix": _text(gen, "qualifying_suffix") or _text(root.find("./system"), "domain", ""),
+            "scope": scopemod.Scope.from_general(gen)}
 
 
 def _load_json(path):
@@ -216,8 +218,9 @@ def _reserved_for_family(fam):
         return set(), False
 
 
-def desired_records(suffix):
-    """Forward A/AAAA + PTR for the *dynamic* leases Kea currently holds.
+def desired_records(suffix, scope=None):
+    """Forward A/AAAA + PTR for the *dynamic* leases Kea currently holds, limited to
+    the registration scope (lib/scope.py; None = everything).
 
     DYNAMIC ONLY: reservations (and manual Host Overrides) are registered in DNS
     by OPNsense itself (host_entries.conf, forward + reverse). This plugin exists
@@ -230,7 +233,12 @@ def desired_records(suffix):
     unreadable (e.g. mid-regeneration) we skip that whole family rather than risk
     classifying a reserved host as dynamic."""
     recs = []
+    # Subnet selection: map each lease's Kea subnet id to its OPNsense subnet.
+    index = (scopemod.SubnetIndex.load([KEA4, KEA6])
+             if scope is not None and scope.filtered else None)
     for fam in ("4", "6"):
+        if scope is not None and not scope.wants_family(fam):
+            continue  # registration of this family is off
         resv, ok = _reserved_for_family(fam)
         if not ok:
             continue  # config present but unreadable -> skip this family
@@ -239,6 +247,8 @@ def desired_records(suffix):
         # writes. Unknown/absent subnet-id falls back to the global suffix.
         smap = _suffix_map(fam, suffix)
         for host, ip, sid in leases(fam):
+            if index is not None and not scope.wants_lease(fam, sid, index):
+                continue  # subnet not selected (or unknown) under "Register subnets"
             n = R._norm_ip(ip)
             if n is None or n in resv:
                 continue  # reservation -> OPNsense's, not ours

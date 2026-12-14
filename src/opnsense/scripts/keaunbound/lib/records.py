@@ -75,6 +75,29 @@ def is_reverse_name(name: str) -> bool:
     return n.endswith(".in-addr.arpa.") or n.endswith(".ip6.arpa.")
 
 
+def ip_from_ptr(name: str):
+    """Address of a full reverse name (the inverse of ptr_name), or None.
+
+    Only complete names map to an address: four labels under in-addr.arpa. or 32
+    single-nibble labels under ip6.arpa. A zone-level, malformed or forward name
+    gives None."""
+    n = fqdn(name)
+    try:
+        if n.endswith(".in-addr.arpa."):
+            labels = n[:-len(".in-addr.arpa.")].split(".")
+            if len(labels) != 4:
+                return None
+            return str(ipaddress.IPv4Address(".".join(reversed(labels))))
+        if n.endswith(".ip6.arpa."):
+            nibbles = n[:-len(".ip6.arpa.")].split(".")
+            if len(nibbles) != 32 or any(len(x) != 1 for x in nibbles):
+                return None
+            return str(ipaddress.IPv6Address(int("".join(reversed(nibbles)), 16)))
+    except ValueError:
+        return None
+    return None
+
+
 class Record:
     """A single local-data record: name + ttl + type + rdata (all normalised)."""
 

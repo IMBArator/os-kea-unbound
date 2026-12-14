@@ -12,6 +12,7 @@
 namespace OPNsense\KeaUnbound;
 
 use OPNsense\Base\BaseModel;
+use OPNsense\Base\Messages\Message;
 
 /**
  * Kea Unbound DDNS general settings model.
@@ -53,5 +54,38 @@ class General extends BaseModel
             $changed = true;
         }
         return $changed;
+    }
+
+    /**
+     * Refuse a registration scope that registers nothing: DHCPv6 registration off
+     * and only DHCPv6 subnets selected. (Unknown subnet UUIDs are already rejected
+     * by the ModelRelationField itself.)
+     */
+    public function performValidation($validateFullModel = false)
+    {
+        $messages = parent::performValidation($validateFullModel);
+        $gen = $this->general;
+        if (
+            ($validateFullModel || $gen->register_v6->isFieldChanged() ||
+                $gen->register_subnets->isFieldChanged()) &&
+            (string)$gen->register_v6 !== '1' && !$gen->register_subnets->isEmpty()
+        ) {
+            $keaDhcpv4 = new \OPNsense\Kea\KeaDhcpv4();
+            $hasV4 = false;
+            foreach (explode(',', (string)$gen->register_subnets) as $uuid) {
+                if ($keaDhcpv4->getNodeByReference('subnets.subnet4.' . trim($uuid)) !== null) {
+                    $hasV4 = true;
+                    break;
+                }
+            }
+            if (!$hasV4) {
+                $messages->appendMessage(new Message(
+                    gettext('With DHCPv6 registration off, select at least one DHCPv4 subnet, ' .
+                        'or none to register every DHCPv4 subnet.'),
+                    'general.register_subnets'
+                ));
+            }
+        }
+        return $messages;
     }
 }

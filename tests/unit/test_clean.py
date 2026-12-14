@@ -83,6 +83,94 @@ def test_clean_main_prunes_only_stale_ip(tmp_path, monkeypatch):
     assert "10.0.0.9" not in text and "9.0.0.10.in-addr.arpa" not in text  # stale pruned
 
 
+def _clean_env(tmp_path, monkeypatch, m, include, host_entries="", scope=None, inputs=None):
+    from lib import scope as S
+    monkeypatch.setattr(m.kea_source, "load_settings",
+                        lambda *a, **k: {"suffix": "lan", "scope": scope or S.Scope()})
+    if inputs is None:
+        def inputs():
+            raise AssertionError("lease source must not be queried")
+    monkeypatch.setattr(m.kea_source, "clean_inputs", inputs)
+    inc = tmp_path / "keaunbound.conf"
+    inc.write_text(include)
+    he = tmp_path / "host_entries.conf"
+    he.write_text(host_entries)
+    monkeypatch.setattr(m, "INCLUDE_FILE", str(inc))
+    monkeypatch.setattr(m, "HOST_ENTRIES", str(he))
+    monkeypatch.setattr(m, "UNBOUND_CONF", "/dev/null")
+    monkeypatch.setattr(m, "LOG", str(tmp_path / "log"))
+    return inc
+
+
+V6_INCLUDE = (
+    'local-data: "h.lan. 3600 IN A 10.0.0.5"\n'
+    'local-data: "5.0.0.10.in-addr.arpa. 3600 IN PTR h.lan."\n'
+    + "".join('local-data: "h%d.lan. 3600 IN AAAA 2001:db8::%d"\n' % (i, i) for i in range(30))
+    + "".join('local-data: "%s 3600 IN PTR h%d.lan."\n' % (R.ptr_name("2001:db8::%d" % i), i)
+              for i in range(30)))
+
+
+def test_clean_v6_off_removes_v6_records(tmp_path, monkeypatch):
+    # DHCPv6 registration off: every AAAA and ip6.arpa PTR goes, although DHCPv6 has
+    # no live leases (the stale pass would keep them) and 60 removals are above the
+    # stale pass's anomaly limit. DHCPv4 records stay; an OPNsense-owned AAAA stays.
+    from lib import scope as S
+    m = load_clean()
+    inc = _clean_env(tmp_path, monkeypatch, m,
+                     V6_INCLUDE + 'local-data: "static6.lan. 3600 IN AAAA 2001:db8::ff"\n',
+                     host_entries='local-data: "static6.lan. 3600 IN AAAA 2001:db8::ff"\n',
+                     scope=S.Scope(register_v6=False),
+                     inputs=lambda: ({"4": {"10.0.0.5"}, "6": set()}, {"4": True, "6": True}))
+    assert m.main() == 0
+    recs = R.parse_local_data_lines(inc.read_text())
+    assert {(r.rtype, r.rdata) for r in recs if r.rtype != "AAAA"} == {
+        ("A", "10.0.0.5"), ("PTR", "h.lan.")}         # DHCPv4 kept, no ip6.arpa PTR left
+    assert [r.rdata for r in recs if r.rtype == "AAAA"] == ["2001:db8::ff"]   # owned: kept
+
+
+def test_clean_scope_only_needs_no_lease_source(tmp_path, monkeypatch):
+    from lib import scope as S
+    m = load_clean()
+    inc = _clean_env(tmp_path, monkeypatch, m, V6_INCLUDE, scope=S.Scope(register_v6=False))
+    assert m.main(["--scope-only"]) == 0              # clean_inputs would raise
+    assert "AAAA" not in inc.read_text() and "10.0.0.5" in inc.read_text()
+
+
+def test_clean_removes_records_of_unselected_subnets(tmp_path, monkeypatch):
+    # "Register subnets" = LAN only: records whose address lies in the GUEST subnet
+    # go (forward and reverse); LAN records and addresses outside every known subnet
+    # (e.g. an old delegated prefix, left to the stale pass) stay.
+    import json
+    from lib import scope as S
+    m = load_clean()
+    k4, k6 = tmp_path / "kea-dhcp4.conf", tmp_path / "kea-dhcp6.conf"
+    k4.write_text(json.dumps({"Dhcp4": {"subnet4": [
+        {"id": 1, "subnet": "192.168.0.0/24", "user-context": {"opnsense": {"uuid": "lan4"}}},
+        {"id": 2, "subnet": "10.0.58.0/24", "user-context": {"opnsense": {"uuid": "guest4"}}}]}}))
+    k6.write_text(json.dumps({"Dhcp6": {"subnet6": []}}))
+    monkeypatch.setattr(m.kea_source, "KEA4", str(k4))
+    monkeypatch.setattr(m.kea_source, "KEA6", str(k6))
+    inc = _clean_env(tmp_path, monkeypatch, m,
+                     'local-data: "laptop.lan. 3600 IN A 192.168.0.10"\n'
+                     'local-data: "%s 3600 IN PTR laptop.lan."\n' % R.ptr_name("192.168.0.10")
+                     + 'local-data: "printer.lan. 3600 IN A 10.0.58.9"\n'
+                     'local-data: "%s 3600 IN PTR printer.lan."\n' % R.ptr_name("10.0.58.9")
+                     + 'local-data: "old.lan. 3600 IN A 172.16.0.1"\n',
+                     scope=S.Scope(subnets=["lan4"]))
+    assert m.main(["--scope-only"]) == 0
+    text = inc.read_text()
+    assert "192.168.0.10" in text and R.ptr_name("192.168.0.10") in text
+    assert "printer" not in text and "10.0.58.9" not in text
+    assert "172.16.0.1" in text
+
+
+def test_clean_default_scope_removes_nothing_extra(tmp_path, monkeypatch):
+    m = load_clean()
+    inc = _clean_env(tmp_path, monkeypatch, m, V6_INCLUDE)
+    assert m.main(["--scope-only"]) == 0
+    assert inc.read_text() == V6_INCLUDE
+
+
 def test_clean_main_wires_static_provider_for_coresident_statics(tmp_path, monkeypatch):
     # clean must pass a static_provider so prune's blanket local_data_remove can't
     # evict a co-located OPNsense static record of another family from runtime.
