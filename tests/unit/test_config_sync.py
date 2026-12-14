@@ -62,6 +62,68 @@ def test_patch_dhcp_per_subnet_suffix(tmp_path):
     assert m.patch_dhcp(str(p), "Dhcp4", SETTINGS) is False        # idempotent
 
 
+def test_patch_dhcp_keeps_subnet_ddns_suffix_from_opnsense(tmp_path):
+    # OPNsense writes a subnet's DDNS "Qualifying suffix" into the generated config
+    # whenever Kea DDNS is on. It is the admin's explicit choice: kept, even when the
+    # subnet also has a different domain-name option.
+    m = load_injector(tmp_path)
+    p = tmp_path / "k4.json"
+    json.dump({"Dhcp4": {"subnet4": [
+        {"subnet": "10.0.0.0/24", "ddns-qualifying-suffix": "cams.lan",
+         "option-data": [{"name": "domain-name", "data": "iot.lan"}]},
+        {"subnet": "10.1.0.0/24", "ddns-qualifying-suffix": "home.lan"},  # == global
+    ]}}, open(p, "w"))
+    m.patch_dhcp(str(p), "Dhcp4", SETTINGS)
+    subs = json.load(open(p))["Dhcp4"]["subnet4"]
+    assert subs[0]["ddns-qualifying-suffix"] == "cams.lan"
+    assert subs[1].get("ddns-qualifying-suffix", "home.lan") == "home.lan"  # same effect
+    assert m.patch_dhcp(str(p), "Dhcp4", SETTINGS) is False        # idempotent
+
+
+def test_collect_suffixes_includes_subnet_ddns_suffix(tmp_path):
+    m = load_injector(tmp_path)
+    m.KEA4 = str(tmp_path / "k4.json")
+    m.KEA6 = str(tmp_path / "k6.json")
+    json.dump({"Dhcp4": {"subnet4": [{"ddns-qualifying-suffix": "cams.lan",
+                                      "option-data": [{"name": "domain-name", "data": "iot.lan"}]}]}},
+              open(m.KEA4, "w"))
+    json.dump({"Dhcp6": {"subnet6": []}}, open(m.KEA6, "w"))
+    assert m._collect_suffixes("home.lan") == ["home.lan", "cams.lan"]
+
+
+def test_patch_d2_leaves_user_zone_with_same_name(tmp_path):
+    # A subnet with its own DNS server in OPNsense gets a D2 forward domain to that
+    # server. When its name equals one of our zones (e.g. the subnet's qualifying
+    # suffix), it stays the user's: we add no zone of ours under that name.
+    m = load_injector(tmp_path)
+    p = tmp_path / "d2.json"
+    user_zone = {"name": "cams.lan", "dns-servers": [{"ip-address": "10.0.0.53", "port": 53}]}
+    json.dump({"DhcpDdns": {"forward-ddns": {"ddns-domains": [dict(user_zone)]},
+                            "reverse-ddns": {"ddns-domains": []}, "tsig-keys": []}}, open(p, "w"))
+    s = dict(SETTINGS, suffixes=["home.lan", "cams.lan"])
+    assert m.patch_d2(str(p), s) is True
+    fwd = json.load(open(p))["DhcpDdns"]["forward-ddns"]["ddns-domains"]
+    assert [d["name"] for d in fwd] == ["cams.lan", "home.lan.", "."]
+    assert fwd[0] == user_zone                                        # untouched
+    assert fwd[1]["dns-servers"] == [{"ip-address": "127.0.0.1", "port": 53535}]
+    assert m.patch_d2(str(p), s) is False                             # ours recognised
+
+
+def test_patch_d2_replaces_its_own_zones(tmp_path):
+    # Our zones from an earlier run (pointing at our listener) are ours: replaced, not
+    # duplicated, and dropped when the suffix is gone.
+    m = load_injector(tmp_path)
+    p = tmp_path / "d2.json"
+    ours = lambda n: {"name": n, "dns-servers": [{"ip-address": "127.0.0.1", "port": 53535}],  # noqa: E731
+                      "key-name": "keaunbound."}
+    json.dump({"DhcpDdns": {"forward-ddns": {"ddns-domains": [ours("home.lan."), ours("old.lan."),
+                                                              ours(".")]},
+                            "reverse-ddns": {"ddns-domains": []}, "tsig-keys": []}}, open(p, "w"))
+    m.patch_d2(str(p), dict(SETTINGS, suffixes=["home.lan"]))
+    names = [d["name"] for d in json.load(open(p))["DhcpDdns"]["forward-ddns"]["ddns-domains"]]
+    assert names == ["home.lan.", "."]
+
+
 def test_patch_dhcp_per_subnet_suffix_in_shared_network(tmp_path):
     # shared-network subnets are covered too.
     m = load_injector(tmp_path)

@@ -4,11 +4,14 @@
 Per-subnet DDNS qualifying-suffix resolution (issue #17).
 
 A site with multiple VLANs wants each dynamic lease registered under *its* subnet's
-domain, not one firewall-wide suffix. The per-subnet domain is taken from the
-subnet's DHCP "Domain name" option (option 15), which OPNsense writes into the
-generated Kea config as an `option-data` entry. When a subnet has no domain-name
-option we fall back to the global suffix (plugin setting -> firewall domain), so
-single-domain sites are unaffected.
+domain, not one firewall-wide suffix. Per subnet, the first of these wins:
+
+1. the subnet's own `ddns-qualifying-suffix`: OPNsense writes it into the generated
+   Kea config from the subnet's DDNS "Qualifying suffix" field whenever Kea DDNS is
+   enabled (which this plugin does), so it is the admin's explicit DDNS choice;
+2. the subnet's DHCP "Domain name" option (option 15), an `option-data` entry;
+3. the global suffix (plugin setting -> firewall domain), so single-domain sites are
+   unaffected.
 
 Pure helpers (no I/O, no third-party deps) so both the kea_sync injector
 (kea-config-sync.py) and the lease seeder (kea_source.py) share one resolution
@@ -38,10 +41,18 @@ def domain_name_option(subnet):
     return ""
 
 
+def own_suffix(subnet):
+    """The subnet's own ddns-qualifying-suffix (written by OPNsense from the subnet's
+    DDNS settings), or '' if it has none."""
+    value = subnet.get("ddns-qualifying-suffix")
+    return clean(value) if isinstance(value, str) else ""
+
+
 def subnet_suffix(subnet, global_suffix):
-    """Resolved DDNS suffix for one subnet dict from the generated Kea config:
-    its domain-name option if set, else the global suffix ('' if neither)."""
-    return domain_name_option(subnet) or (global_suffix or "")
+    """Resolved DDNS suffix for one subnet dict from the generated Kea config: its own
+    ddns-qualifying-suffix, else its domain-name option, else the global suffix ('' if
+    none)."""
+    return own_suffix(subnet) or domain_name_option(subnet) or (global_suffix or "")
 
 
 def iter_subnets(root, subnet_key):
