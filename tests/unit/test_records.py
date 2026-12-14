@@ -17,6 +17,18 @@ def test_ptr_name_v4_v6():
     assert R.ptr_name("2001:db8::1").endswith(".ip6.arpa.")
 
 
+def test_ip_from_ptr_inverts_ptr_name():
+    for ip in ("192.168.1.10", "10.0.0.1", "2001:db8:100:201::1000", "fe80::1"):
+        assert R.ip_from_ptr(R.ptr_name(ip)) == ip
+    assert R.ip_from_ptr("10.1.168.192.IN-ADDR.ARPA") == "192.168.1.10"   # case, no dot
+    # zone-level, malformed and forward names give None
+    assert R.ip_from_ptr("1.168.192.in-addr.arpa.") is None
+    assert R.ip_from_ptr("999.1.168.192.in-addr.arpa.") is None
+    assert R.ip_from_ptr("1.0.0.2.ip6.arpa.") is None
+    assert R.ip_from_ptr(".".join(["g"] * 32) + ".ip6.arpa.") is None
+    assert R.ip_from_ptr("host.home.lan.") is None
+
+
 def test_host_fqdn():
     assert R.host_fqdn("Laptop", "home.lan") == "laptop.home.lan."
     # a multi-label hostname is already qualified -> kept as the FQDN the live DDNS
