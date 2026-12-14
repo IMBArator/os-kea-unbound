@@ -1,5 +1,6 @@
 #!/usr/local/bin/python3
-# On-box tests: static guard, daemon respawn, persistence across Unbound restart.
+# On-box tests: static guard, daemon respawn, persistence across Unbound restart,
+# DHCPv6 injection after kea_generate_dhcpv6, registration scope.
 import os
 import subprocess
 import time
@@ -228,6 +229,16 @@ uc("local_data_remove", "algook.internal.")
 #     "ddns-send-updates": false and DHCPv6 DDNS stops. Kea is not reloaded here. ---
 import json  # noqa: E402
 KEA6 = "/usr/local/etc/kea/kea-dhcp6.conf"
+# Registration scope as configured ("Register DHCPv6 leases", "Register subnets").
+selected = {u.strip().lower() for u in (g.findtext("register_subnets") or "").split(",") if u.strip()}
+v6_off = (g.findtext("register_v6") or "1").strip() != "1"
+
+
+def in_selection(sn):
+    uuid = ((sn.get("user-context") or {}).get("opnsense") or {}).get("uuid", "")
+    return not selected or uuid.lower() in selected
+
+
 k6 = ET.parse("/conf/config.xml").getroot().find("./OPNsense/Kea/dhcp6/general")
 if (k6 is None or (k6.findtext("enabled") or "").strip() != "1"
         or (k6.findtext("manual_config") or "").strip() == "1"):
@@ -241,9 +252,10 @@ else:
     for net in root6.get("shared-networks") or []:
         subnets6 += list(net.get("subnet6") or [])
     check("K kea_generate_dhcpv6 rewrote kea-dhcp6.conf", os.path.getmtime(KEA6) > before_mtime)
-    if (g.findtext("register_v6") or "1").strip() == "1":
+    if not v6_off:   # selected subnets (all, without a selection) must lose OPNsense's false
         k_ok = (root6.get("ddns-send-updates") is True
-                and not any(sn.get("ddns-send-updates") is False for sn in subnets6))
+                and not any(sn.get("ddns-send-updates") is False
+                            for sn in subnets6 if in_selection(sn)))
     else:   # "Register DHCPv6 leases" off: the injection switches DHCPv6 DDNS off
         k_ok = root6.get("ddns-send-updates") is False
     check("K DHCPv6 DDNS injection survives kea_generate_dhcpv6", k_ok)
@@ -253,8 +265,6 @@ else:
 # --- L registration scope: with "Register DHCPv6 leases" off, a signed AAAA add is
 #     dropped; with "Register subnets" set, an A add for an address in an unselected
 #     Kea subnet is dropped. Configure the scope in the GUI first; skipped otherwise. ---
-selected = {u.strip().lower() for u in (g.findtext("register_subnets") or "").split(",") if u.strip()}
-v6_off = (g.findtext("register_v6") or "1").strip() != "1"
 if not v6_off and not selected:
     print("SKIP L (default registration scope)")
 if v6_off:
@@ -267,9 +277,7 @@ if selected:
     subnets4 = list(root4.get("subnet4") or [])
     for net in root4.get("shared-networks") or []:
         subnets4 += list(net.get("subnet4") or [])
-    other = next((sn for sn in subnets4
-                  if ((sn.get("user-context") or {}).get("opnsense") or {}).get("uuid", "").lower()
-                  not in selected), None)
+    other = next((sn for sn in subnets4 if not in_selection(sn)), None)
     if other is None:
         print("SKIP L subnet part (every DHCPv4 subnet is selected)")
     else:
