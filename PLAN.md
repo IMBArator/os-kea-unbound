@@ -46,6 +46,11 @@ Two paths, no Kea-file patching:
   our `keaunbound.inc` sorts after `kea`, so **our injector runs after the
   configs are generated and before the daemon starts** — one clean restart, no
   watcher, no double-restart, self-healing.
+- A second trigger regenerates kea-dhcp6.conf without a Kea restart: on every IPv6
+  renewal of the WAN, `kea_newwanip()` runs `kea_prefix_renew.py`, which wipes the
+  dynamic-prefix leases, runs `pluginctl -c kea_generate_dhcpv6` and then
+  `config-reload`s Kea DHCPv6. `keaunbound.inc` hooks that event too, so the
+  injection is on disk before the reload (verified on OPNsense 26.7.11).
 - Residual unknown (medium-high confidence): the port-supplied
   `/usr/local/etc/rc.d/kea` body couldn't be read; the "precmd strictly before
   daemon" timing is by FreeBSD rc convention. Verify on the test box in Phase 4.

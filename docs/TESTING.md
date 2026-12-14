@@ -31,7 +31,7 @@ standalone shim (see `PLAN.md` for the harness). Coverage:
 ## Live integration suite
 
 `tests/integration/` — run against a real OPNsense box with Kea + Unbound. End-to-end
-scenarios (A1–A19, plus daemon-respawn and Unbound-restart checks):
+scenarios (A1–A19, plus daemon-respawn, Unbound-restart and Kea-regeneration checks):
 
 | Test | Scenario |
 |---|---|
@@ -50,6 +50,7 @@ scenarios (A1–A19, plus daemon-respawn and Unbound-restart checks):
 | **A19** | TSIG algorithm pinning: a valid MAC under a non-configured algorithm is rejected |
 | **H** | the listener is respawned by its supervisor (new live PID) if it dies |
 | **J** | records persist across an Unbound restart |
+| **K** | the DHCPv6 DDNS injection survives `pluginctl -c kea_generate_dhcpv6`, the regeneration Kea runs on every IPv6 renewal of the WAN (skipped when Kea DHCPv6 is off or configured manually) |
 
 ## Production test pass
 
